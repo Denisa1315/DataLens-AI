@@ -1,0 +1,9 @@
+age,visits,response,response_copy,post_outcome_status
+22,1,no,no,closed_no
+28,3,no,no,closed_no
+34,4,yes,yes,paid_yes
+39,6,yes,yes,paid_yes
+45,5,no,no,closed_no
+51,8,yes,yes,paid_yes
+57,2,no,no,closed_no
+63,7,yes,yes,paid_yes

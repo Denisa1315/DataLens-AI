@@ -1,0 +1,13 @@
+account_age,monthly_visits,spend,response
+2,1,80,rare
+4,3,120,common
+7,2,140,common
+9,4,160,common
+12,5,210,common
+14,3,190,common
+17,6,250,common
+20,4,270,common
+23,7,310,common
+26,5,330,common
+29,8,370,rare
+32,6,390,common

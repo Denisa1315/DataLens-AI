@@ -13,6 +13,7 @@ class InspectResponse(BaseModel):
     unique_value_counts: dict[str, int]
     descriptive_statistics: dict[str, Any]
     numerical_distributions: dict[str, Any]
+    numerical_boxplot_statistics: dict[str, Any]
     preview: list[dict[str, Any]]
 
 

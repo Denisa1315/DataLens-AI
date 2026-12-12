@@ -1,0 +1,13 @@
+age,visits,annual_spend,region,response
+24,2,1800,North,no
+31,5,3200,South,yes
+45,1,4100,East,no
+29,6,2800,West,yes
+52,3,5100,North,no
+38,7,4600,South,yes
+27,4,2300,East,no
+41,8,5300,West,yes
+34,2,3500,North,no
+48,6,4900,South,yes
+22,3,1600,East,no
+56,9,6200,West,yes

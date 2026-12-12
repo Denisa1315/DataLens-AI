@@ -1,0 +1,9 @@
+age,visits,account_type,response
+25,3,basic,no
+31,,premium,yes
+31,,premium,yes
+,2,basic,no
+44,7,premium,yes
+52,1,basic,no
+38,5,standard,yes
+29,4,,no

@@ -28,6 +28,8 @@ def test_health_and_inspect_valid_csv() -> None:
     assert body["column_types"]["city"] in {"object", "str"}
     assert "city" in body["categorical_columns"]
     assert body["preview"][0] == {"age": 25, "city": "Oslo"}
+    assert body["numerical_boxplot_statistics"]["age"]["q1"] == 26.25
+    assert body["numerical_boxplot_statistics"]["age"]["q3"] == 28.75
 
 
 @pytest.mark.parametrize(

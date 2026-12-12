@@ -161,6 +161,11 @@ venv.bak/
 .env
 datasets/*
 !datasets/.gitkeep
+!datasets/classification.csv
+!datasets/regression.csv
+!datasets/missing_duplicates.csv
+!datasets/class_imbalance.csv
+!datasets/target_leakage.csv
 
 # Conda environments
 conda-meta/
