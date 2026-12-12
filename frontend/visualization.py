@@ -4,6 +4,8 @@ import plotly.graph_objects as go
 
 _BLUE = "#2563eb"
 _TEAL = "#0f766e"
+MAX_CLASS_DISPLAY = 20
+MAX_CORRELATION_DISPLAY = 30
 
 
 def _style(figure: go.Figure, title: str | None = None) -> go.Figure:
@@ -46,11 +48,24 @@ def classification_chart(target_analysis: dict[str, Any]) -> go.Figure | None:
     classes = target_analysis.get("class_counts", [])
     if not classes:
         return None
+    displayed = classes[:MAX_CLASS_DISPLAY]
+    if len(classes) > MAX_CLASS_DISPLAY:
+        displayed = [
+            *displayed,
+            {
+                "class": "Other classes",
+                "count": sum(int(item.get("count", 0)) for item in classes[MAX_CLASS_DISPLAY:]),
+                "percentage": sum(
+                    float(item.get("percentage", 0))
+                    for item in classes[MAX_CLASS_DISPLAY:]
+                ),
+            },
+        ]
     figure = go.Figure(
         go.Bar(
-            x=[str(item.get("class")) for item in classes],
-            y=[int(item.get("count", 0)) for item in classes],
-            text=[f"{item.get('percentage', 0):.1f}%" for item in classes],
+            x=[str(item.get("class")) for item in displayed],
+            y=[int(item.get("count", 0)) for item in displayed],
+            text=[f"{item.get('percentage', 0):.1f}%" for item in displayed],
             textposition="outside",
             marker_color=_TEAL,
             hovertemplate="%{x}: %{y} rows<extra></extra>",
@@ -89,7 +104,7 @@ def numerical_distribution_chart(
 def correlation_heatmap(
     correlation_matrix: dict[str, dict[str, float | None]],
 ) -> go.Figure | None:
-    columns = list(correlation_matrix)
+    columns = list(correlation_matrix)[:MAX_CORRELATION_DISPLAY]
     if not columns:
         return None
     values = [

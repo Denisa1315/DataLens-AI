@@ -196,10 +196,16 @@ def _render_upload_and_configuration(client: DataLensAPIClient) -> None:
                 PROBLEM_TYPES,
                 format_func=str.title,
                 key="problem_type",
+                on_change=_clear_analysis,
             )
         with config_columns[1]:
             if options:
-                st.selectbox("Target variable", options, key="target_column")
+                st.selectbox(
+                    "Target variable",
+                    options,
+                    key="target_column",
+                    on_change=_clear_analysis,
+                )
             else:
                 st.warning("The inspected dataset does not contain selectable columns.")
 
@@ -291,7 +297,10 @@ def _prepare_visualization_widget_state() -> None:
     analysis = st.session_state.analysis or {}
     boxplots = analysis.get("dataset", {}).get("numerical_boxplot_statistics", {})
     boxplot_options = [
-        column for column, values in boxplots.items() if values.get("q1") is not None
+        column
+        for column, values in boxplots.items()
+        if values.get("q1") is not None
+        and values.get("outlier_analysis_applicable", True)
     ]
     if boxplot_options and st.session_state.quality_boxplot_column not in boxplot_options:
         st.session_state.quality_boxplot_column = boxplot_options[0]

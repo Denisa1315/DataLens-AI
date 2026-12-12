@@ -1,11 +1,16 @@
 from io import BytesIO
 from pathlib import Path
+import csv
+import io
 
 import numpy as np
 import pandas as pd
 from fastapi import HTTPException
 from pandas.errors import EmptyDataError, ParserError
 from pandas.api.types import is_numeric_dtype
+
+from backend.config import MAX_DATASET_COLUMNS
+from backend.services.feature_typing import infer_feature_types
 
 
 def parse_csv_upload(
@@ -17,6 +22,27 @@ def parse_csv_upload(
         raise HTTPException(status_code=413, detail="CSV file exceeds the upload size limit.")
     if not content.strip():
         raise HTTPException(status_code=400, detail="The uploaded CSV file is empty.")
+
+    try:
+        decoded = content.decode("utf-8-sig")
+        header = next(csv.reader(io.StringIO(decoded, newline="")))
+    except (UnicodeDecodeError, csv.Error, StopIteration) as error:
+        raise HTTPException(
+            status_code=400,
+            detail="Could not read the CSV header. Upload a valid UTF-8 CSV file.",
+        ) from error
+    if not header or any(not name.strip() for name in header):
+        raise HTTPException(status_code=400, detail="CSV column names cannot be empty.")
+    if len(set(header)) != len(header):
+        raise HTTPException(
+            status_code=400,
+            detail="CSV column names must be unique; duplicate headers are unsupported.",
+        )
+    if len(header) > MAX_DATASET_COLUMNS:
+        raise HTTPException(
+            status_code=413,
+            detail=f"CSV files may contain at most {MAX_DATASET_COLUMNS} columns.",
+        )
 
     try:
         dataframe = pd.read_csv(BytesIO(content), low_memory=False, on_bad_lines="error")
@@ -31,8 +57,6 @@ def parse_csv_upload(
         raise HTTPException(
             status_code=400, detail="The CSV file contains column headers but no data rows."
         )
-    if any(not str(column).strip() for column in dataframe.columns):
-        raise HTTPException(status_code=400, detail="CSV column names cannot be empty.")
     return dataframe
 
 
@@ -60,8 +84,17 @@ def validate_target(
             detail="Regression requires a numeric target column.",
         )
 
+    if is_numeric_dtype(target):
+        finite_mask = np.isfinite(pd.to_numeric(observed, errors="coerce").to_numpy(dtype=float))
+        observed = observed.loc[finite_mask]
+        if observed.empty:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Target column '{target_column}' has no finite usable values.",
+            )
+
     if problem_type == "regression":
-        finite = observed[np.isfinite(observed.to_numpy(dtype=float))]
+        finite = pd.to_numeric(observed, errors="coerce")
         if finite.empty:
             raise HTTPException(
                 status_code=422,
@@ -74,3 +107,14 @@ def validate_target(
             status_code=422,
             detail=f"Target column '{target_column}' is constant.",
         )
+    if problem_type == "classification":
+        target_type = infer_feature_types(dataframe)[target_column]["semantic_type"]
+        class_count = int(observed.nunique(dropna=True))
+        if target_type in {"continuous", "datetime"} and class_count > 20:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    "The selected target appears continuous or datetime-like with many "
+                    "distinct values. Confirm the problem type or choose a categorical target."
+                ),
+            )

@@ -21,7 +21,10 @@ provides a structured preparation report.
 - Summarize dataset shape, types, descriptive statistics, histograms, and box-plot
   statistics.
 - Detect missing and infinite values, duplicates, constant and high-cardinality
-  features, identifiers, and potential outliers.
+  features, near-constant features, identifier-like columns, and potential outliers.
+- Preserve pandas dtypes and separately report heuristic semantic types such as
+  continuous, discrete, binary, categorical, ordinal, datetime, identifier, and
+  constant.
 - Analyze classification or regression targets, feature correlations, mutual
   information, and heuristic leakage risks.
 - Calculate a deterministic, explicitly heuristic dataset-readiness score.
@@ -113,6 +116,7 @@ DataLens-AI/
 │   │   ├── data_analyzer.py
 │   │   ├── dataset_validator.py
 │   │   ├── feature_analyzer.py
+│   │   ├── feature_typing.py
 │   │   ├── leakage_detector.py
 │   │   ├── quality_analyzer.py
 │   │   ├── readiness_scoring.py
@@ -170,14 +174,19 @@ Accepts `multipart/form-data` containing:
 - `target_column`: selected target name.
 
 Returns the dataset summary, quality analysis, target analysis, feature analysis,
-and potential leakage warnings. It does not include preview records.
+and potential leakage warnings. It does not include preview records. The API accepts
+UTF-8 CSVs up to the configured upload size and at most 500 columns.
 
 ### `POST /api/dataset/recommendations`
 
 Accepts a JSON body containing the statistical analysis response above plus
 `problem_type` and `target_column`. It returns deterministic readiness scoring,
 category deductions, an AI availability status, and a structured recommendations
-report when Gemini is configured and responds successfully.
+report when Gemini is configured and responds successfully. Invalid output is
+corrected at most twice; safe field-level diagnostics identify rejected content.
+Provider errors are distinguished from invalid structured output and statistical
+consistency failures. Independently valid sections may be returned as a partial
+report, with unavailable sections explicitly listed.
 
 The readiness score is a custom heuristic, not a scientifically validated measure
 of model suitability or expected accuracy. A critical validation failure overrides
@@ -255,7 +264,8 @@ Use the **Dataset source** selector in the dashboard to load a sample:
 - `target_leakage.csv` — deliberately duplicated target and post-outcome field.
 
 The examples are included as CSV files; no generation script or network download is
-required.
+required. They are small synthetic examples and do not establish expected model
+performance.
 
 ## Testing
 
@@ -266,18 +276,63 @@ source .venv/bin/activate
 pytest backend/tests frontend/tests
 ```
 
-Backend tests cover CSV inspection/analysis, scoring, recommendation schemas, and
-mocked Gemini success/failure paths. Frontend tests cover REST request shapes,
-error handling, and chart construction from returned statistics. The test suite
-does not make paid Gemini calls or require internet access.
+Backend tests cover CSV inspection/analysis, semantic feature typing, data quality,
+target handling, leakage heuristics, scoring, recommendation schemas, and mocked
+Gemini success/failure and bounded correction paths. Invalid recommendations receive
+at most two correction retries using the same compact statistical summary and safe,
+field-level validation feedback. If only list sections remain invalid, those items
+are removed and reported as unavailable; if structured output remains invalid, the
+API returns deterministic readiness scoring with an actionable AI availability
+diagnostic. No unvalidated recommendation is presented as reliable. Frontend tests
+cover REST request shapes, error handling, dashboard state, exports, and chart
+construction from returned statistics.
+The test suite does not make paid Gemini calls or require internet access.
 
 ## Limitations
 
 - The readiness score is heuristic and is not validated against model performance.
-- Leakage detection is based on simple names and statistical associations; warnings
-  need human verification.
+- Semantic feature types are heuristics based on dtypes, observed values, names, and
+  limited date/identifier patterns. CSVs do not retain domain metadata or categorical
+  ordering; confirm inferred roles and especially encoded categories against a data
+  dictionary.
+- Identifier detection uses multiple signals (such as identifier-like names with
+  multiple values, UUID patterns, or consecutive zero-/one-based integer sequences).
+  Unique continuous values alone are not considered identifiers.
+- IQR outlier counts are reported only for inferred quantitative features and are
+  statistical flags, not invalid-data determinations. If the IQR is zero, the method
+  reports the count as unavailable rather than classifying every deviation as an
+  outlier.
+- Low-cardinality integer-valued features receive low-confidence semantic typing.
+  Compact integer codes (within the inferred -1 to 10 range) are excluded from
+  quantitative outlier analysis until domain metadata clarifies whether they are
+  counts or encoded categories; non-compact values are treated as quantitative
+  provisionally.
+- A column is flagged near-constant when one observed value accounts for at least
+  95% of its non-missing values and the dataset has at least 20 rows; this remains a
+  review heuristic, not evidence that the feature should be removed.
+- Correlation is limited to the first 100 eligible numeric columns; mutual information
+  is limited to 250 input features and uses a deterministic sample of at most 50,000
+  usable rows. The API reports these limits and omitted columns. Very high-dimensional
+  datasets therefore have partial relationship statistics.
 - Mutual information is univariate statistical association, not proof of predictive
-  importance or causation.
+  importance, causation, or that a feature is useless. Low scores do not justify
+  automatic removal.
+- Leakage detection combines exact-target-copy checks, repeated-value association
+  checks, name patterns, and identifier/group hints. These findings include evidence,
+  uncertainty, severity, and verification steps; none proves leakage without domain
+  and prediction-time review.
+- The readiness score preserves fixed category weights (30/15/20/20/15). It excludes
+  target missingness from the completeness category, avoids summing overlapping
+  duplicate rates, and does not penalize high-cardinality features or statistical
+  outliers by themselves. Category deductions and their formulas are returned with
+  the score; critical validation failures override status only.
+- AI output receives Pydantic validation and deterministic checks for supported
+  algorithms, a simple baseline, problem-appropriate metrics, known feature
+  references, and supplied leakage findings. Leakage severity/evidence are taken
+  from the deterministic summary rather than requiring exact LLM wording. Structured
+  action/status fields are used for conditional preprocessing advice. Corrections are
+  bounded; remaining invalid sections are omitted with diagnostics, and free-text
+  reasoning still cannot be guaranteed factually correct.
 - No preprocessing pipeline is applied and no models are trained.
 - Recommendations depend on API access, configured model availability, and Gemini
   response quality. They are advisory.

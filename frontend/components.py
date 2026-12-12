@@ -11,24 +11,34 @@ def _empty_state(message: str) -> None:
 
 def render_overview(inspection: dict[str, Any], target_column: str) -> None:
     dataset = inspection
-    numeric = [
-        column
-        for column in dataset.get("numerical_columns", [])
-        if column != target_column
-    ]
-    categorical = [
-        column
-        for column in dataset.get("categorical_columns", [])
+    semantic_types = dataset.get("semantic_feature_types", {})
+    feature_types = [
+        item
+        for column, item in semantic_types.items()
         if column != target_column
     ]
     row_count = dataset.get("rows", 0)
     column_count = dataset.get("columns_count", 0)
 
-    metrics = st.columns(4)
+    metrics = st.columns(5)
     metrics[0].metric("Rows", f"{row_count:,}")
     metrics[1].metric("Columns", f"{column_count:,}")
-    metrics[2].metric("Numerical features", f"{len(numeric):,}")
-    metrics[3].metric("Categorical features", f"{len(categorical):,}")
+    metrics[2].metric(
+        "Quantitative features",
+        f"{sum(bool(item.get('is_quantitative')) for item in feature_types):,}",
+    )
+    metrics[3].metric(
+        "Discrete / categorical",
+        f"{sum(item.get('semantic_type') in {'discrete', 'binary', 'categorical', 'ordinal'} for item in feature_types):,}",
+    )
+    metrics[4].metric(
+        "Date / identifier",
+        f"{sum(item.get('semantic_type') in {'datetime', 'identifier'} for item in feature_types):,}",
+    )
+    st.caption(
+        "Semantic roles are heuristics inferred from observed values and pandas dtypes; "
+        "confirm them against your data dictionary, especially for encoded categories."
+    )
 
     st.subheader("Dataset preview")
     preview = dataset.get("preview", [])
@@ -41,8 +51,24 @@ def render_overview(inspection: dict[str, Any], target_column: str) -> None:
     with left:
         st.subheader("Column data types")
         column_types = dataset.get("column_types", {})
+        semantic = dataset.get("semantic_feature_types", {})
         st.dataframe(
-            [{"Column": column, "Data type": dtype} for column, dtype in column_types.items()],
+            [
+                {
+                    "Column": column,
+                    "Actual data type": dtype,
+                    "Inferred semantic type": semantic.get(column, {}).get(
+                        "semantic_type", "unknown"
+                    ),
+                    "Inference confidence": semantic.get(column, {}).get(
+                        "inference_confidence", "unknown"
+                    ),
+                    "Evidence": "; ".join(
+                        semantic.get(column, {}).get("inference_evidence", [])
+                    ),
+                }
+                for column, dtype in column_types.items()
+            ],
             width="stretch",
             hide_index=True,
         )
@@ -114,8 +140,17 @@ def render_data_quality(analysis: dict[str, Any]) -> None:
         outlier_rows = [
             {
                 "Column": column,
-                "Potential outliers": values.get("count", 0),
-                "Percentage": values.get("percentage", 0),
+                "Potential outliers": (
+                    str(values["count"])
+                    if values.get("count") is not None
+                    else "Not computed"
+                ),
+                "Percentage": (
+                    f"{values['percentage']:.2f}%"
+                    if values.get("percentage") is not None
+                    else "Not computed"
+                ),
+                "Interpretation": values.get("reason", ""),
             }
             for column, values in outliers.items()
         ]
@@ -129,6 +164,7 @@ def render_data_quality(analysis: dict[str, Any]) -> None:
         column
         for column, values in boxplots.items()
         if values.get("q1") is not None
+        and values.get("outlier_analysis_applicable", True)
     ]
     st.subheader("Numerical box plots")
     if chart_columns:
@@ -154,6 +190,13 @@ def render_data_quality(analysis: dict[str, Any]) -> None:
             st.write("Entirely missing:", ", ".join(empty_columns))
         if not constants and not empty_columns:
             st.success("No constant or entirely missing columns were detected.")
+        near_constants = quality.get("near_constant_columns", [])
+        if near_constants:
+            st.warning(
+                "Near-constant columns have at least 95% of observed values in one "
+                "category. They may still be useful; review their meaning."
+            )
+            st.dataframe(near_constants, width="stretch", hide_index=True)
     with right:
         st.subheader("High-cardinality features")
         high_cardinality = quality.get("high_cardinality_categorical_columns", [])
@@ -182,9 +225,20 @@ def render_data_quality(analysis: dict[str, Any]) -> None:
         )
     else:
         st.write("No infinite numerical values were detected.")
+    conflicting = quality.get("conflicting_duplicate_records", [])
+    st.subheader("Conflicting records sharing identifiers")
+    if conflicting:
+        st.warning(
+            "Rows with the same identifier have different values in other columns. "
+            "This heuristic does not determine which record is correct."
+        )
+        st.dataframe(conflicting, width="stretch", hide_index=True)
+    else:
+        st.write("No conflicting duplicate identifier groups were detected.")
 
     st.subheader("Column-level quality details")
     type_map = dataset.get("column_types", {})
+    semantic_map = dataset.get("semantic_feature_types", {})
     unique_counts = dataset.get("unique_value_counts", {})
     high_names = {
         item["column"] for item in quality.get("high_cardinality_categorical_columns", [])
@@ -201,6 +255,9 @@ def render_data_quality(analysis: dict[str, Any]) -> None:
             {
                 "Column": column,
                 "Data type": type_map.get(column, "unknown"),
+                "Semantic type": semantic_map.get(column, {}).get(
+                    "semantic_type", "unknown"
+                ),
                 "Missing": missing_stats.get("count", 0),
                 "Missing %": missing_stats.get("percentage", 0),
                 "Unique": unique_counts.get(column, 0),
@@ -209,8 +266,20 @@ def render_data_quality(analysis: dict[str, Any]) -> None:
                 "High cardinality": column in high_names,
                 "Identifier-like": column in identifier_names,
                 "Infinite": infinite.get(column, 0),
-                "IQR outliers": outlier_stats.get("count", 0),
-                "Outlier %": outlier_stats.get("percentage", 0),
+                "IQR outliers": (
+                    str(outlier_stats["count"])
+                    if outlier_stats.get("count") is not None
+                    else "Not computed"
+                    if column in outlier_map
+                    else "Not applicable"
+                ),
+                "Outlier %": (
+                    f"{outlier_stats['percentage']:.2f}%"
+                    if outlier_stats.get("percentage") is not None
+                    else "Not computed"
+                    if column in outlier_map
+                    else "Not applicable"
+                ),
             }
         )
     st.dataframe(detailed_rows, width="stretch", hide_index=True)
@@ -231,6 +300,11 @@ def render_suitability(
         with left:
             if chart is not None:
                 st.plotly_chart(chart, width="stretch")
+                if len(target.get("class_counts", [])) > visualization.MAX_CLASS_DISPLAY:
+                    st.caption(
+                        f"Showing the {visualization.MAX_CLASS_DISPLAY} most common "
+                        "classes individually; remaining classes are combined as Other."
+                    )
             else:
                 _empty_state("Class counts are unavailable.")
         with right:
@@ -269,13 +343,24 @@ def render_suitability(
         )
         if heatmap is not None:
             st.plotly_chart(heatmap, width="stretch")
+            columns = features.get("numerical_correlation_matrix", {})
+            if len(columns) > visualization.MAX_CORRELATION_DISPLAY:
+                st.caption(
+                    f"Showing the first {visualization.MAX_CORRELATION_DISPLAY} "
+                    "eligible numeric features; the full matrix is available in the JSON report."
+                )
         else:
             _empty_state("A correlation heatmap is unavailable for these features.")
     with right:
         relevance = visualization.feature_relevance_chart(features)
         if relevance is not None:
             st.plotly_chart(relevance, width="stretch")
-            st.caption(features.get("mutual_information_note", "Association is not proof of predictive value."))
+            st.caption(
+                features.get(
+                    "mutual_information_note",
+                    "Association is not proof of predictive value.",
+                )
+            )
         else:
             _empty_state(
                 features.get("mutual_information_skipped_reason")
@@ -298,6 +383,19 @@ def render_suitability(
             "meaning and availability at prediction time."
         )
         st.dataframe(leakage, width="stretch", hide_index=True)
+        for item in leakage:
+            with st.expander(
+                f"{item.get('feature', 'Feature')}: "
+                f"{item.get('finding_type', 'heuristic finding')} "
+                f"({item.get('risk_level', 'unknown')} risk)"
+            ):
+                st.write(item.get("reason", ""))
+                _render_string_list("Supporting evidence", item.get("evidence", []))
+                if item.get("uncertainty"):
+                    st.caption(item["uncertainty"])
+                _render_string_list(
+                    "Verification steps", item.get("verification_steps", [])
+                )
     else:
         st.success("No potential leakage warnings were raised by the heuristic checks.")
 
@@ -358,13 +456,23 @@ def render_recommendations(response: dict[str, Any]) -> None:
     st.divider()
     st.subheader("AI-generated recommendations")
     status = availability.get("status", "unavailable")
-    if status != "available" or report is None:
+    if status not in {"available", "partial"} or report is None:
         message = availability.get("message", "Recommendations are not available.")
         if status == "missing_api_key":
             st.info(f"{message} Statistical results and readiness scoring remain available.")
         else:
             st.warning(message)
+        _render_recommendation_diagnostics(availability.get("diagnostics", []))
         return
+    if status == "partial":
+        sections = response.get("unavailable_sections", [])
+        st.warning(
+            "Some recommendation sections were omitted because they did not pass "
+            "validation after correction attempts."
+        )
+        if sections:
+            st.write("Unavailable sections:", ", ".join(sections))
+    _render_recommendation_diagnostics(availability.get("diagnostics", []))
 
     assessment = report.get("dataset_assessment", {})
     st.markdown("#### Dataset assessment")
@@ -438,6 +546,20 @@ def _render_string_list(title: str, items: list[str]) -> None:
             st.write(f"- {item}")
 
 
+def _render_recommendation_diagnostics(
+    diagnostics: list[dict[str, Any]],
+) -> None:
+    if not diagnostics:
+        return
+    with st.expander("AI validation diagnostics"):
+        for item in diagnostics:
+            st.markdown(
+                f"**{item.get('field', 'recommendation')}** "
+                f"(`{item.get('rule', 'validation')}`)"
+            )
+            st.write(item.get("reason", "A validation rule was not satisfied."))
+
+
 def build_recommendation_markdown(
     response: dict[str, Any],
     dataset_name: str,
@@ -477,7 +599,35 @@ def build_recommendation_markdown(
                 f"{availability.get('message', 'No AI recommendation report was returned.')}",
             ]
         )
+        diagnostics = availability.get("diagnostics", [])
+        if diagnostics:
+            lines.extend(["", "## Validation diagnostics"])
+            lines.extend(
+                f"- **{item.get('field', 'recommendation')} "
+                f"({item.get('rule', 'validation')})**: "
+                f"{item.get('reason', '')}"
+                for item in diagnostics
+            )
         return "\n".join(lines)
+
+    unavailable_sections = response.get("unavailable_sections", [])
+    if unavailable_sections:
+        lines.extend(
+            [
+                "",
+                "## Unavailable recommendation sections",
+                *[f"- {section}" for section in unavailable_sections],
+            ]
+        )
+    diagnostics = availability.get("diagnostics", [])
+    if diagnostics:
+        lines.extend(["", "## Validation diagnostics"])
+        lines.extend(
+            f"- **{item.get('field', 'recommendation')} "
+            f"({item.get('rule', 'validation')})**: "
+            f"{item.get('reason', '')}"
+            for item in diagnostics
+        )
 
     assessment = report.get("dataset_assessment", {})
     lines.extend(["", "## Dataset assessment", assessment.get("overall_quality", "")])

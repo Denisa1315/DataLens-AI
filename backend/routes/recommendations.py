@@ -4,7 +4,7 @@ from backend.ai.llm import MissingAPIKeyError
 from backend.ai.recommendation_engine import (
     InvalidRecommendationResponseError,
     RecommendationServiceError,
-    generate_recommendations,
+    generate_recommendations_detailed,
 )
 from backend.schemas.recommendations import (
     AIAvailability,
@@ -25,7 +25,8 @@ async def recommend_for_dataset(
     readiness = calculate_readiness_score(request)
 
     try:
-        report = await generate_recommendations(request)
+        generated = await generate_recommendations_detailed(request)
+        report = generated.report
     except MissingAPIKeyError:
         availability = AIAvailability(
             status="missing_api_key",
@@ -33,19 +34,31 @@ async def recommend_for_dataset(
         )
         report = None
     except InvalidRecommendationResponseError as error:
-        availability = AIAvailability(status="invalid_response", message=str(error))
+        availability = AIAvailability(
+            status=error.status,
+            message=str(error),
+            diagnostics=error.diagnostics,
+        )
         report = None
     except RecommendationServiceError as error:
-        availability = AIAvailability(status="failed", message=str(error))
+        availability = AIAvailability(
+            status=error.status,
+            message=str(error),
+            diagnostics=error.diagnostics,
+        )
         report = None
     else:
         availability = AIAvailability(
-            status="available",
-            message="Structured Gemini recommendations are available.",
+            status=generated.status,
+            message=generated.message,
+            diagnostics=generated.diagnostics,
         )
 
     return RecommendationResponse(
         readiness=readiness,
         ai_availability=availability,
         recommendations=report,
+        unavailable_sections=(
+            generated.unavailable_sections if report is not None else []
+        ),
     )

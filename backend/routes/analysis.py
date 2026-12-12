@@ -1,13 +1,14 @@
 from typing import Annotated, Literal
 
 import pandas as pd
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, File, Form, UploadFile
 
 from backend.config import MAX_UPLOAD_SIZE_BYTES
 from backend.schemas.analysis import AnalysisResponse, InspectResponse
 from backend.services.data_analyzer import analyze_dataset
 from backend.services.dataset_validator import parse_csv_upload, validate_target
 from backend.services.feature_analyzer import analyze_features
+from backend.services.feature_typing import infer_feature_types
 from backend.services.leakage_detector import detect_potential_leakage
 from backend.services.quality_analyzer import analyze_quality
 from backend.services.target_analyzer import analyze_target
@@ -42,10 +43,15 @@ async def analyze_uploaded_dataset(
     dataframe = await _read_dataset(file)
     validate_target(dataframe, target_column, problem_type)
 
-    dataset = analyze_dataset(dataframe, include_preview=False)
-    quality = analyze_quality(dataframe)
+    feature_types = infer_feature_types(dataframe)
+    dataset = analyze_dataset(
+        dataframe, include_preview=False, feature_types=feature_types
+    )
+    quality = analyze_quality(dataframe, feature_types)
     target = analyze_target(dataframe, target_column, problem_type)
-    features = analyze_features(dataframe, target_column, problem_type)
+    features = analyze_features(
+        dataframe, target_column, problem_type, feature_types
+    )
     leakage = detect_potential_leakage(
         dataframe, target_column, problem_type, quality["identifier_columns"]
     )

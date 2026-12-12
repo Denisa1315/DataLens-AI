@@ -16,19 +16,29 @@ _WEIGHTS = {
 }
 
 _METHODOLOGY = (
-    "Custom heuristic, not a scientifically validated measure of model suitability "
-    "or expected accuracy. Category scores start at 100 and apply bounded deductions. "
-    "Completeness = 100 - overall missing-cell percentage. Duplicates = 100 - "
-    "duplicate-row percentage. Feature quality deducts up to 40 points for the share "
-    "of constant/entirely-missing input columns, 25 for high-cardinality input share, "
-    "15 for input columns with infinite values, and 20 times the mean numeric outlier "
-    "percentage as a fraction. Classification target quality deducts up to 35 points "
-    "for missing targets, 25 for singleton class share, and 40*log10(imbalance ratio) "
-    "(capped at 40); regression deducts up to 35 points for missing targets, 25 for "
-    "non-finite targets, and 40 times target outlier share. Leakage checks deduct "
-    "35/20/10 per high/medium/low-risk finding, capped at 100. Weighted total uses "
-    "the published category weights. Any critical validation failure forces the "
-    "status to significant issues, but does not erase the numerical score."
+    "Custom deterministic heuristic, not a scientifically validated measure of "
+    "model suitability or expected accuracy. Category scores are bounded to 0–100 "
+    "and combined with fixed weights: data completeness 30%, duplicate records 15%, "
+    "feature quality 20%, target quality 20%, and leakage risk checks 15%. "
+    "Completeness uses missing input-feature cells only; missing targets are scored "
+    "under target quality to avoid double counting. Duplicate quality uses the larger "
+    "of exact-duplicate and conflicting-identifier affected-row rates, avoiding a "
+    "sum that could count the same row twice. Feature quality deducts up to 40 points "
+    "for constant/all-missing input columns, 20 for near-constant input columns, and "
+    "40 for input columns containing infinities, scaled by the share of input features. "
+    "Features containing infinities are assigned to that deduction first so one "
+    "feature is not penalized twice in this category. Near-constant means one value "
+    "accounts for at least 95% of observed values in a column with at least 20 rows. "
+    "High cardinality and IQR outliers are reported but are not automatically treated "
+    "as defects. Classification target quality deducts up to 35 points for missing "
+    "labels, up to 40 combined points for singleton-class support and imbalance (the "
+    "effects are capped together to reduce double counting), and 25 for non-finite "
+    "numeric labels. Regression target quality deducts up to 35 points for missing "
+    "labels and 25 for non-finite labels; statistical outliers are not assumed invalid. "
+    "Leakage checks deduct 35/20/10 per high/medium/low heuristic finding, grouping "
+    "multiple findings for one feature at its highest risk level; the deduction is "
+    "capped at 100. Critical validation failures override the status, not the numerical "
+    "score."
 )
 
 
@@ -61,72 +71,107 @@ def _critical_failures(request: RecommendationRequest) -> list[str]:
     return list(dict.fromkeys(failures))
 
 
+def _feature_names(values: set[str], limit: int = 8) -> str:
+    names = sorted(values)
+    if not names:
+        return ""
+    shown = ", ".join(names[:limit])
+    return shown if len(names) <= limit else f"{shown}, and {len(names) - limit} more"
+
+
 def calculate_readiness_score(
     request: RecommendationRequest,
 ) -> DatasetReadinessScore:
     rows = request.dataset.rows
-    input_feature_count = max(1, request.dataset.columns_count - 1)
+    input_feature_count = max(0, request.dataset.columns_count - 1)
     explanations: dict[str, list[str]] = {key: [] for key in _WEIGHTS}
 
-    missing_percentage = request.quality.overall_missing_cell_percentage
-    completeness_score = _bounded_score(missing_percentage)
-    if missing_percentage:
+    missing_feature_cells = sum(
+        values.count
+        for column, values in request.quality.missing_values.items()
+        if column != request.target_column
+    )
+    feature_cell_count = rows * input_feature_count
+    missing_feature_percentage = (
+        min(100.0, 100 * missing_feature_cells / feature_cell_count)
+        if feature_cell_count
+        else 0.0
+    )
+    completeness_score = _bounded_score(missing_feature_percentage)
+    if missing_feature_percentage:
         explanations["data_completeness"].append(
-            f"Missing cells reduce this category by {missing_percentage:.2f} points."
+            f"Missing input-feature cells reduce this category by "
+            f"{missing_feature_percentage:.2f} points "
+            f"({missing_feature_cells}/{feature_cell_count} cells); target missingness "
+            "is scored separately."
         )
 
     duplicate_percentage = request.quality.duplicate_percentage
-    duplicate_score = _bounded_score(duplicate_percentage)
+    conflicting_rows = max(
+        (
+            int(item.get("affected_rows", 0))
+            for item in request.quality.conflicting_duplicate_records
+        ),
+        default=0,
+    )
+    conflicting_percentage = min(100.0, 100 * conflicting_rows / max(rows, 1))
+    duplicate_deduction = max(duplicate_percentage, conflicting_percentage)
+    duplicate_score = _bounded_score(duplicate_deduction)
     if duplicate_percentage:
         explanations["duplicate_records"].append(
-            f"Duplicate rows reduce this category by {duplicate_percentage:.2f} points."
+            f"Exact duplicate rows reduce this category by "
+            f"{duplicate_percentage:.2f} points."
+        )
+    if conflicting_percentage:
+        explanations["duplicate_records"].append(
+            f"Conflicting rows sharing an identifier affect {conflicting_rows}/{rows} "
+            f"rows ({conflicting_percentage:.2f}%); the category uses the larger of "
+            "this rate and the exact-duplicate rate to avoid double counting."
         )
 
     constant_features = (
         set(request.quality.constant_columns)
         | set(request.quality.entirely_missing_columns)
     ) - {request.target_column}
-    high_cardinality_features = {
-        item.column for item in request.quality.high_cardinality_categorical_columns
-    } - {request.target_column}
     infinite_features = {
-        column for column, count in request.quality.infinite_values.items()
+        column
+        for column, count in request.quality.infinite_values.items()
         if count > 0 and column != request.target_column
     }
-    bad_ratio = min(1.0, len(constant_features) / input_feature_count)
-    cardinality_ratio = min(1.0, len(high_cardinality_features) / input_feature_count)
-    infinite_ratio = min(1.0, len(infinite_features) / input_feature_count)
-    outlier_percentages = [
-        item.percentage or 0.0
-        for column, item in request.quality.potential_outliers_iqr.items()
-        if column != request.target_column and item.percentage is not None
-    ]
-    average_outlier_fraction = (
-        min(100.0, sum(outlier_percentages) / len(outlier_percentages)) / 100
-        if outlier_percentages
-        else 0.0
-    )
+    near_constant_features = {
+        item.column for item in request.quality.near_constant_columns
+    } - {request.target_column} - constant_features
+    constant_features -= infinite_features
+    near_constant_features -= infinite_features
+    denominator = max(input_feature_count, 1)
+    constant_ratio = min(1.0, len(constant_features) / denominator)
+    near_constant_ratio = min(1.0, len(near_constant_features) / denominator)
+    infinite_ratio = min(1.0, len(infinite_features) / denominator)
     feature_deductions = (
-        40 * bad_ratio
-        + 25 * cardinality_ratio
-        + 15 * infinite_ratio
-        + 20 * average_outlier_fraction
+        40 * constant_ratio + 20 * near_constant_ratio + 40 * infinite_ratio
     )
     feature_score = _bounded_score(feature_deductions)
-    for label, amount in (
-        ("constant or entirely missing input features", 40 * bad_ratio),
-        ("high-cardinality input features", 25 * cardinality_ratio),
-        ("input features containing infinite values", 15 * infinite_ratio),
-        ("potential numeric outliers", 20 * average_outlier_fraction),
+    for label, amount, names in (
+        (
+            "constant or entirely missing input features",
+            40 * constant_ratio,
+            constant_features,
+        ),
+        ("near-constant input features", 20 * near_constant_ratio, near_constant_features),
+        ("input features containing infinities", 40 * infinite_ratio, infinite_features),
     ):
         if amount:
             explanations["feature_quality"].append(
-                f"{label.capitalize()} reduce this category by {amount:.2f} points."
+                f"{len(names)}/{input_feature_count} {label} "
+                f"({ _feature_names(names) }) reduce this category by {amount:.2f} points."
             )
 
     target = request.target_analysis
     target_missing_fraction = min(
         1.0, target.missing_target_values / max(rows, 1)
+    )
+    non_finite_fraction = min(
+        1.0, target.non_finite_target_values / max(rows, 1)
     )
     target_deductions = 35 * target_missing_fraction
     if request.problem_type == "classification":
@@ -134,45 +179,32 @@ def calculate_readiness_score(
             sum(1 for item in target.class_counts if item.count < 2)
             / max(len(target.class_counts), 1)
         )
+        singleton_class_deduction = 25 * singleton_class_share
         imbalance_deduction = min(
             40.0,
             40 * math.log10(max(target.imbalance_ratio or 1.0, 1.0)),
         )
-        target_deductions += 25 * singleton_class_share + imbalance_deduction
-        if singleton_class_share:
+        non_finite_deduction = 25 * non_finite_fraction
+        class_risk_deduction = min(
+            40.0, singleton_class_deduction + imbalance_deduction
+        )
+        target_deductions += class_risk_deduction + non_finite_deduction
+        if singleton_class_deduction or imbalance_deduction:
             explanations["target_quality"].append(
-                f"Singleton classes reduce this category by "
-                f"{25 * singleton_class_share:.2f} points."
-            )
-        if imbalance_deduction:
-            explanations["target_quality"].append(
-                f"Class imbalance reduces this category by "
-                f"{imbalance_deduction:.2f} points."
+                f"Singleton-class support ({singleton_class_deduction:.2f} raw points) "
+                f"and class imbalance ({imbalance_deduction:.2f} raw points) reduce "
+                f"this category by {class_risk_deduction:.2f} combined points after "
+                "a 40-point cap."
             )
     else:
-        distribution = target.distribution or {}
-        finite_count = max(int(distribution.get("count", 0)), 1)
-        target_deductions += min(
-            25.0,
-            25 * target.non_finite_target_values / max(rows, 1),
+        non_finite_deduction = 25 * non_finite_fraction
+        target_deductions += non_finite_deduction
+
+    if non_finite_deduction:
+        explanations["target_quality"].append(
+            f"Non-finite target values reduce this category by "
+            f"{non_finite_deduction:.2f} points."
         )
-        outlier_data = target.potential_outliers_iqr or {}
-        if hasattr(outlier_data, "count"):
-            outlier_count = outlier_data.count
-        else:
-            outlier_count = int(outlier_data.get("count", 0))
-        target_outlier_deduction = min(40.0, 40 * outlier_count / finite_count)
-        target_deductions += target_outlier_deduction
-        if target.non_finite_target_values:
-            explanations["target_quality"].append(
-                f"Non-finite targets reduce this category by "
-                f"{min(25.0, 25 * target.non_finite_target_values / max(rows, 1)):.2f} points."
-            )
-        if target_outlier_deduction:
-            explanations["target_quality"].append(
-                f"Potential target outliers reduce this category by "
-                f"{target_outlier_deduction:.2f} points."
-            )
     if target_missing_fraction:
         explanations["target_quality"].append(
             f"Missing target values reduce this category by "
@@ -181,15 +213,22 @@ def calculate_readiness_score(
     target_score = _bounded_score(target_deductions)
 
     risk_deductions = {"high": 35.0, "medium": 20.0, "low": 10.0}
+    highest_risk_by_feature: dict[str, float] = {}
+    for item in request.potential_leakage:
+        highest_risk_by_feature[item.feature] = max(
+            highest_risk_by_feature.get(item.feature, 0.0),
+            risk_deductions[item.risk_level],
+        )
     leakage_deduction = min(
         100.0,
-        sum(risk_deductions[item.risk_level] for item in request.potential_leakage),
+        sum(highest_risk_by_feature.values()),
     )
     leakage_score = _bounded_score(leakage_deduction)
     if leakage_deduction:
         explanations["leakage_risk_checks"].append(
-            f"Potential leakage findings reduce this category by "
-            f"{leakage_deduction:.2f} points; heuristic findings need verification."
+            f"{len(highest_risk_by_feature)} grouped heuristic feature finding(s) reduce "
+            f"this category by {leakage_deduction:.2f} points; names and associations "
+            "require human verification and do not prove leakage."
         )
 
     scores = {
